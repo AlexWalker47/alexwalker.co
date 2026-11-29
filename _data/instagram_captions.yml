@@ -13,8 +13,11 @@
 #     camera:   e.g. "iPhone 5"
 #     lens:     e.g. "Tamron AF 17-50mm ƒ2.8"
 #     hide:     true to exclude this post from the row entirely
-"17872977327535462":
-  hide: true
+"18147001921612083":
+  crop:
+    cx: 0.5000
+    cy: 0.4357
+    size: 1.0000
 
 "18059758604491214":
   crop:
@@ -128,6 +131,9 @@
   hide: true
 
 "17963039197837780":
+  hide: true
+
+"17872977327535462":
   hide: true
 
 "18128813698213839":
