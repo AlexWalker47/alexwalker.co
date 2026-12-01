@@ -30,6 +30,7 @@
 //   --out <dir>         where to write (default <site>/img/glass)
 //   --pages a,b         only these slugs (default: every page with #glass-wrapper)
 //   --concurrency <n>   parallel browser pages (default 4)
+//   --budget-seconds <n> stop starting captures after n seconds (default 480)
 //   --strict            exit 1 if any capture failed
 
 const { chromium } = require("playwright");
@@ -45,6 +46,13 @@ const CONCURRENCY = Math.max(1, +opt("--concurrency", 4));
 const ONLY = opt("--pages", "");
 const STRICT = args.includes("--strict");
 const CAPTURE_TIMEOUT_MS = 90000;
+// Stop starting new captures after this many seconds and report, so the run ends
+// cleanly before the CI step's own timeout (10 min) cuts it off.
+const BUDGET_MS = 1000 * +opt("--budget-seconds", 480);
+// Only these outside hosts are fetched: they change layout (web font, icon font CSS).
+// Everything else outside the local server is blocked. In CI the visit-log pixel
+// (a tailnet host), video embeds and analytics hang until timeout and hold up `load`.
+const ALLOWED_HOSTS = new Set(["127.0.0.1", "localhost", "fonts.googleapis.com", "fonts.gstatic.com", "code.ionicframework.com"]);
 
 // Width buckets must match getSnapshotPath() + Container.BAKE_WIDTH in js/container.js.
 const VIEWPORTS = [
@@ -85,6 +93,11 @@ async function capture(browser, page, vp, theme) {
     });
     try {
         const p = await ctx.newPage();
+        await p.route("**/*", (route) => {
+            let host = "";
+            try { host = new URL(route.request().url()).hostname; } catch (e) { /* data: etc. */ return route.continue(); }
+            return ALLOWED_HOSTS.has(host) || host === new URL(BASE).hostname ? route.continue() : route.abort();
+        });
         // Hide the return-to-top button and the phone-only Watch Reels pill before
         // any paint so neither photographs itself into the snapshot.
         await p.addInitScript(() => {
@@ -157,10 +170,11 @@ function withTimeout(promise, ms, what) {
         console.warn(`⚠ could not launch Chromium, no snapshots baked (buttons fall back to neutral glass): ${e.message}`);
         process.exit(STRICT ? 1 : 0);
     }
-    let ok = 0, bytes = 0; const failed = [];
+    let ok = 0, bytes = 0, skipped = 0; const failed = [];
     let next = 0;
     async function worker() {
         while (next < jobs.length) {
+            if (Date.now() - t0 > BUDGET_MS) { skipped = jobs.length - next; next = jobs.length; break; }
             const j = jobs[next++], what = `${j.page.slug}/${j.vp.name}-${j.theme}`;
             try {
                 const n = await withTimeout(capture(browser, j.page, j.vp, j.theme), CAPTURE_TIMEOUT_MS, what);
@@ -179,6 +193,7 @@ function withTimeout(promise, ms, what) {
     }
     const mb = (bytes / 1048576).toFixed(1);
     console.log(`Done in ${((Date.now() - t0) / 1000).toFixed(0)}s: ${ok}/${jobs.length} pictures, ${mb} MB total.`);
+    if (skipped) console.warn(`⚠ time budget reached, ${skipped} captures not attempted (those fall back to neutral glass)`);
     if (failed.length) console.warn(`⚠ ${failed.length} failed (those pages/sizes fall back to neutral glass): ${failed.join(", ")}`);
     process.exit(STRICT && failed.length ? 1 : 0);
 })();
