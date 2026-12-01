@@ -108,11 +108,31 @@
     <link media="all" type="text/css" rel="stylesheet"
         href="https://code.ionicframework.com/ionicons/2.0.1/css/ionicons.min.css">
     <script type="module" src="js/site.js"></script>
-    <!-- Glass return-to-top button (renders into #glass-wrapper) -->
-    <script defer src="js/container.js"></script>
-    <script defer src="js/button.js"></script>
-    <script defer src="js/glass-return-to-top.js"></script>
-    <script defer src="js/glass-watch-reels.js"></script>
+    <!-- Return-to-top button. Chromium engines whose backdrop-filter takes an SVG url() get the
+         Liquid Glass button (js/glass-rtt-f3.js). Everything else (Safari, every iOS browser,
+         Firefox) keeps the WebGL glass button over the baked /img/glass-*.jpg snapshots, loaded with
+         the exact same deferred tags as before. Neither path loads the other's code. The F3 file
+         loads the WebGL classes itself only for the phone-only Watch Reels pill. -->
+    <script>
+    (function () {
+        var v = '{{ site.time | date: '%s' }}', d = document, f3 = false;
+        try {
+            var brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
+            f3 = brands.some(function (b) { return b.brand === 'Chromium'; }) && !!window.CSS &&
+                 CSS.supports('backdrop-filter', 'blur(1px)') && CSS.supports('backdrop-filter', 'url(#rtt)');
+        } catch (e) { f3 = false; }
+        window.RTT_V = v;
+        if (f3) {
+            d.documentElement.classList.add('rtt-f3');
+            var s = d.createElement('script'); s.src = '/js/glass-rtt-f3.js?v=' + v; s.async = true; d.head.appendChild(s);
+        } else {
+            d.write('<script defer src="js/container.js"><\/script>' +
+                    '<script defer src="js/button.js"><\/script>' +
+                    '<script defer src="js/glass-return-to-top.js"><\/script>' +
+                    '<script defer src="js/glass-watch-reels.js"><\/script>');
+        }
+    })();
+    </script>
   <!-- THE canonical entity graph for the whole site. Every @id the site uses
        is DEFINED HERE, once, with all of its properties. featurefilms.html
        and shortfilms.html carry bare {"@id": ...} references and nothing
