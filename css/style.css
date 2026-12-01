@@ -2547,6 +2547,19 @@ html.is-instagram-webview-tablet .clients--logos li > a > img {
   }
 }
 
+/* Large mouse-driven screens: the 1170px content column is centred with black margins, so the
+   viewport corner sits over black. Pin the button to the column's right edge instead, 56px inside
+   it and raised clear of the copyright line, so images scroll behind the glass. The 70px circle
+   is drawn from the wrapper's top-left and overhangs its 44px box by 26px, hence the + 26px.
+   Both buttons (F3 glass and the WebGL one) read their position from the DOM, so their sampling
+   follows. Option B from the 2026-12-01 position preview. */
+@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {
+  #glass-wrapper {
+    right: calc(50% - 585px + 26px + 56px);
+    bottom: calc(132px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 /* === styles (formerly styles.css) === */
 /* Base Styles - General layout and typography */
 html,
