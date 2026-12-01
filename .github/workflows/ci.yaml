@@ -70,6 +70,33 @@ jobs:
             --swap-urls 'https?\:\/\/alexwalker\.co:' \
             --cache '{ "timeframe": { "external": "30d" } }'
 
+      # Back-to-top glass snapshots for the WebGL button (Safari, iOS, Firefox; Chromium
+      # uses js/glass-rtt-f3.js and never loads them). One set per page, re-taken on EVERY
+      # deploy straight into _site (never committed), so the reflections always match the
+      # pages as they are now. scripts/bake-glass-snapshots.js has the details.
+      # FAIL-SAFE: continue-on-error + a step timeout, and the script itself exits 0 when a
+      # capture fails. A bake problem can never block publishing: pages without a set fall
+      # back to neutral glass (js/container.js Container.neutralSnapshot).
+      - name: 🎞 cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - name: 🎞 bake back-to-top glass snapshots
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          set -u
+          npm ci --no-audit --no-fund --loglevel=error
+          npx playwright install --with-deps chromium
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory _site >/tmp/bake-server.log 2>&1 &
+          server=$!
+          trap 'kill $server' EXIT
+          sleep 1
+          node scripts/bake-glass-snapshots.js http://127.0.0.1:4173 --site _site --out _site/img/glass --concurrency 4
+          du -sh _site/img/glass || true
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:

@@ -1,27 +1,52 @@
 #!/usr/bin/env node
-// Bakes the 10 viewport×theme JPEGs that the WebGL glass button samples
-// from. The selection logic lives in js/container.js (getSnapshotPath):
-// width buckets → mobile / tablet / desktop, orientation suffix for the
-// non-desktop buckets, and a light/dark variant per theme.
+// Bakes the page snapshots that the WebGL glass return-to-top button samples
+// (Safari, every iOS browser, Firefox; Chromium uses js/glass-rtt-f3.js and
+// never loads them). ONE SET PER PAGE: every built page that contains
+// #glass-wrapper gets 10 JPEGs, 5 viewport buckets x light/dark:
 //
-// Run this after any redesign change that materially shifts the page
-// near where the return-to-top button hovers — otherwise the button
-// samples a stale image of the previous design.
+//     <out>/<slug>/<bucket>-<theme>.jpg      e.g. img/glass/kernel/desktop-dark.jpg
 //
-// Usage:
-//   npm run bake-glass                              # local jekyll @ :4000
-//   npm run bake-glass -- https://alexwalker.co     # live site
-//   npm run bake-glass -- http://testing.alexwalker.co
+// <slug> is the page's path without ".html" / "index.html" ("index" for the
+// homepage, "readout" for readout/index.html). js/container.js derives the
+// same slug from location.pathname (Container.pageSlug) and picks the bucket
+// with the same width rules (Container.getSnapshotPath). If a set is missing
+// the button falls back to neutral glass, never to another page's picture.
+//
+// Pictures are taken at HALF resolution (deviceScaleFactor 0.5). The shader
+// blurs the sample over ~45 page px and lays a 78% tint over it, so the lost
+// detail is invisible, and each download is about a quarter of the size.
+// container.js scales the texture back to page pixels (Container.textureSize).
+//
+// Runs on every deploy in .github/workflows/ci.yaml (after jekyll build,
+// written straight into _site, never committed). It is fail-safe by design:
+// a page that fails or times out is logged and skipped, and the script exits
+// 0 unless --strict, so a bake problem can never block publishing.
+//
+// Usage (serve a built _site on 127.0.0.1 first — NOT port 4000 on the Mac
+// Studio, that is the LiteLLM gateway):
+//   npm run bake-glass -- http://127.0.0.1:5195 --site _site --out _site/img/glass
+// Options:
+//   --site <dir>        built site to scan for pages (default _site)
+//   --out <dir>         where to write (default <site>/img/glass)
+//   --pages a,b         only these slugs (default: every page with #glass-wrapper)
+//   --concurrency <n>   parallel browser pages (default 4)
+//   --strict            exit 1 if any capture failed
 
 const { chromium } = require("playwright");
+const fs = require("fs");
 const path = require("path");
 
-const URL = process.argv[2] || "http://localhost:4000";
-const OUT_DIR = path.resolve(__dirname, "..", "img");
+const args = process.argv.slice(2);
+const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
+const BASE = (args.find((a) => /^https?:\/\//.test(a)) || "http://127.0.0.1:5195").replace(/\/+$/, "");
+const SITE = path.resolve(opt("--site", "_site"));
+const OUT = path.resolve(opt("--out", path.join(SITE, "img", "glass")));
+const CONCURRENCY = Math.max(1, +opt("--concurrency", 4));
+const ONLY = opt("--pages", "");
+const STRICT = args.includes("--strict");
+const CAPTURE_TIMEOUT_MS = 90000;
 
-// Width buckets must match getSnapshotPath() in js/container.js.
-// Heights are representative — they only affect what slice of the
-// page ends up in the JPEG.
+// Width buckets must match getSnapshotPath() + Container.BAKE_WIDTH in js/container.js.
 const VIEWPORTS = [
     { name: "desktop", width: 1440, height: 900 },
     { name: "tablet", width: 820, height: 1180 },
@@ -31,123 +56,129 @@ const VIEWPORTS = [
 ];
 const THEMES = ["light", "dark"];
 
-async function capture(browser, vp, theme) {
+// Same rule as Container.pageSlug() in js/container.js.
+function slugOf(rel) {
+    return rel.replace(/(^|\/)index\.html$/, "$1").replace(/\.html$/, "").replace(/\/+$/, "") || "index";
+}
+
+function findPages() {
+    const pages = [];
+    (function walk(dir) {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, e.name);
+            const rel = path.relative(SITE, full).split(path.sep).join("/");
+            if (e.isDirectory()) {
+                if (!/^(admin|img|js|css|fonts|node_modules)$/.test(rel)) walk(full);
+            } else if (e.name.endsWith(".html") && rel !== "404.html") {
+                if (fs.readFileSync(full, "utf8").includes('id="glass-wrapper"')) pages.push({ rel, slug: slugOf(rel) });
+            }
+        }
+    })(SITE);
+    return pages.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+async function capture(browser, page, vp, theme) {
     const ctx = await browser.newContext({
         viewport: { width: vp.width, height: vp.height },
-        deviceScaleFactor: 1,
+        deviceScaleFactor: 0.5,
         colorScheme: theme,
     });
-    const page = await ctx.newPage();
-    // Hide the return-to-top wrapper before any paint so it can't
-    // photograph itself into its own snapshot.
-    await page.addInitScript(() => {
-        const s = document.createElement("style");
-        s.textContent = "#glass-wrapper{display:none!important}";
-        document.documentElement.appendChild(s);
-    });
-    // `load` resolves once main resources are loaded — more reliable
-    // than `networkidle`, which can hang forever on pages that keep
-    // connections open (analytics pixels, video embeds).
-    await page.goto(URL, { waitUntil: "load", timeout: 30000 });
-    // Jekyll's dev server injects a livereload script that occasionally
-    // re-navigates the page right after load; let it settle before we
-    // start evaluating, otherwise the next evaluate() blows up with
-    // "Execution context was destroyed".
-    await page.waitForLoadState("domcontentloaded").catch(() => {});
-    await page.waitForTimeout(600);
-    // Walk the page top-to-bottom in one-viewport steps so any
-    // IntersectionObserver-based lazy loading triggers, then return
-    // to top before capturing.
-    await page.evaluate(async () => {
-        const step = window.innerHeight;
-        const max = document.body.scrollHeight;
-        for (let y = 0; y <= max; y += step) {
-            window.scrollTo(0, y);
-            await new Promise((r) => setTimeout(r, 120));
-        }
-        window.scrollTo(0, 0);
-    });
-
-    // Force every scroll-fade-controlled element fully visible AND
-    // promote every lazy <img> to eager loading so the document
-    // actually fetches them. Without this, items below the fold (and
-    // the JS-populated IG row) leave a black void in the snapshot —
-    // the return-to-top button would then sample blackness over the
-    // stills / narrative sections. Bounded waits below.
-    await page.evaluate(() => {
-        document.querySelectorAll('.scroll-fade').forEach((el) => {
-            el.classList.add('visible');
-        });
-        document.querySelectorAll('img[loading="lazy"]').forEach((img) => {
-            img.loading = 'eager';
-        });
-    });
-
-    // Wait (capped) for the IG row to populate. Previously this returned
-    // true when the row was missing — which masked the failure mode where
-    // Jekyll's server-side fallback hadn't rendered and JS hadn't yet
-    // populated the row. Require actual <li> children so the snapshot
-    // includes the stills band that the return-to-top button samples.
-    let stillsOk = false;
     try {
-        await page.waitForFunction(
-            () => {
-                const row = document.getElementById('instagram-stills');
-                if (!row) return false;
-                return row.querySelectorAll('li').length >= 8;
-            },
-            { timeout: 15000 }
-        );
-        stillsOk = true;
-    } catch { /* fall through — log below */ }
-    if (!stillsOk) {
-        console.warn(`    ⚠ stills row never populated — snapshot will have a void where the button samples it`);
+        const p = await ctx.newPage();
+        // Hide the return-to-top button and the phone-only Watch Reels pill before
+        // any paint so neither photographs itself into the snapshot.
+        await p.addInitScript(() => {
+            const s = document.createElement("style");
+            s.textContent = "#glass-wrapper,#reel-glass-button{display:none!important}";
+            document.documentElement.appendChild(s);
+        });
+        // `load`, not `networkidle`: analytics pixels and embeds keep connections open.
+        await p.goto(`${BASE}/${page.rel}`, { waitUntil: "load", timeout: 30000 });
+        await p.waitForLoadState("domcontentloaded").catch(() => {});
+        await p.waitForTimeout(400);
+        // Walk the page so IntersectionObserver lazy loading fires, then back to top.
+        await p.evaluate(async () => {
+            const step = window.innerHeight;
+            for (let y = 0; y <= document.body.scrollHeight; y += step) {
+                window.scrollTo(0, y);
+                await new Promise((r) => setTimeout(r, 100));
+            }
+            window.scrollTo(0, 0);
+        });
+        // Default visible state: every scroll-fade element shown, every lazy image fetched.
+        await p.evaluate(() => {
+            document.querySelectorAll(".scroll-fade").forEach((el) => el.classList.add("visible"));
+            document.querySelectorAll('img[loading="lazy"]').forEach((img) => { img.loading = "eager"; });
+        });
+        // The homepage's Instagram row is filled by JS; wait for it only where it exists.
+        if (await p.$("#instagram-stills")) {
+            await p.waitForFunction(() => document.querySelectorAll("#instagram-stills li").length >= 8, null, { timeout: 15000 })
+                .catch(() => console.warn(`    ⚠ ${page.slug}: stills row never populated`));
+        }
+        await p.evaluate(async () => {
+            const settle = Array.from(document.images).map((img) => img.complete ? null
+                : new Promise((res) => { img.addEventListener("load", res, { once: true }); img.addEventListener("error", res, { once: true }); }));
+            await Promise.race([Promise.all(settle), new Promise((res) => setTimeout(res, 4000))]);
+        });
+        await p.waitForTimeout(300);
+        const dir = path.join(OUT, page.slug);
+        fs.mkdirSync(dir, { recursive: true });
+        const out = path.join(dir, `${vp.name}-${theme}.jpg`);
+        // Full page: the shader adds scrollY to its sample point, so the picture must cover the whole document.
+        const buf = await p.screenshot({ type: "jpeg", quality: 80, fullPage: true });
+        if (!buf.length) throw new Error("empty screenshot (page taller than the JPEG limit?)");
+        fs.writeFileSync(out, buf);
+        return buf.length;
+    } finally {
+        await ctx.close().catch(() => {});
     }
+}
 
-    // Wait (capped) for all images to finish or fail.
-    await page.evaluate(async () => {
-        const imgs = Array.from(document.images);
-        const settle = imgs.map(
-            (img) =>
-                img.complete
-                    ? Promise.resolve()
-                    : new Promise((res) => {
-                        img.addEventListener('load', res, { once: true });
-                        img.addEventListener('error', res, { once: true });
-                    })
-        );
-        const timeout = new Promise((res) => setTimeout(res, 4000));
-        await Promise.race([Promise.all(settle), timeout]);
-    });
-    await page.waitForTimeout(500);
-    console.log(`    waited for content; capturing…`);
-    const out = path.join(OUT_DIR, `glass-${vp.name}-${theme}.jpg`);
-    // Full-page screenshot — the WebGL button shader uses scrollY to
-    // shift its texture sample point, so the snapshot must cover the
-    // entire document, not just the initial viewport.
-    await page.screenshot({
-        path: out,
-        type: "jpeg",
-        quality: 85,
-        fullPage: true,
-    });
-    await ctx.close();
-    console.log(
-        `  ✓ ${path.basename(out)}  (${vp.width}×${vp.height}, ${theme})`
-    );
+function withTimeout(promise, ms, what) {
+    let t;
+    return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms / 1000}s: ${what}`)), ms); })])
+        .finally(() => clearTimeout(t));
 }
 
 (async () => {
-    console.log(`Baking glass snapshots from ${URL}\n`);
-    const browser = await chromium.launch();
+    const t0 = Date.now();
+    let pages = findPages();
+    if (ONLY) { const want = new Set(ONLY.split(",")); pages = pages.filter((p) => want.has(p.slug)); }
+    console.log(`Baking glass snapshots from ${BASE}: ${pages.length} pages x ${VIEWPORTS.length * THEMES.length} -> ${path.relative(process.cwd(), OUT) || OUT}`);
+    if (!pages.length) { console.warn("⚠ no pages with #glass-wrapper found"); process.exit(STRICT ? 1 : 0); }
+
+    const jobs = [];
+    for (const page of pages) for (const vp of VIEWPORTS) for (const theme of THEMES) jobs.push({ page, vp, theme });
+
+    let browser;
     try {
-        for (const vp of VIEWPORTS) {
-            for (const t of THEMES) {
-                await capture(browser, vp, t);
+        browser = await chromium.launch();
+    } catch (e) {
+        console.warn(`⚠ could not launch Chromium, no snapshots baked (buttons fall back to neutral glass): ${e.message}`);
+        process.exit(STRICT ? 1 : 0);
+    }
+    let ok = 0, bytes = 0; const failed = [];
+    let next = 0;
+    async function worker() {
+        while (next < jobs.length) {
+            const j = jobs[next++], what = `${j.page.slug}/${j.vp.name}-${j.theme}`;
+            try {
+                const n = await withTimeout(capture(browser, j.page, j.vp, j.theme), CAPTURE_TIMEOUT_MS, what);
+                bytes += n;
+                ok++;
+            } catch (e) {
+                failed.push(what);
+                console.warn(`  ⚠ ${what}: ${e.message.split("\n")[0]}`);
             }
         }
-    } finally {
-        await browser.close();
     }
-    console.log(`\nDone. 10 files written to ${path.relative(process.cwd(), OUT_DIR)}/`);
+    try {
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
+    } finally {
+        await browser.close().catch(() => {});
+    }
+    const mb = (bytes / 1048576).toFixed(1);
+    console.log(`Done in ${((Date.now() - t0) / 1000).toFixed(0)}s: ${ok}/${jobs.length} pictures, ${mb} MB total.`);
+    if (failed.length) console.warn(`⚠ ${failed.length} failed (those pages/sizes fall back to neutral glass): ${failed.join(", ")}`);
+    process.exit(STRICT && failed.length ? 1 : 0);
 })();

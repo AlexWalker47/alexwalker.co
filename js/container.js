@@ -6,6 +6,44 @@ class Container {
 
   static listenersInitialized = false
 
+  // CSS width each bucket's snapshot was baked at (scripts/bake-glass-snapshots.js VIEWPORTS).
+  static BAKE_WIDTH = { desktop: 1440, tablet: 820, 'tablet-landscape': 1180, mobile: 390, 'mobile-landscape': 844 }
+
+  // Every page has its own snapshot set, baked on each deploy into /img/glass/<slug>/.
+  // <slug> = the page path without ".html" / "index.html"; "index" for the homepage.
+  // Same rule as slugOf() in scripts/bake-glass-snapshots.js.
+  static pageSlug() {
+    let p = ''
+    try { p = decodeURIComponent(window.location.pathname) } catch (e) { p = window.location.pathname }
+    p = p.replace(/^\/+/, '').replace(/(^|\/)index\.html$/, '$1').replace(/\.html$/, '').replace(/\/+$/, '')
+    return /^[A-Za-z0-9/_-]*$/.test(p) ? (p || 'index') : null
+  }
+
+  // When a page's snapshot is missing (new page not baked yet, bake failed on deploy, 404 page):
+  // a tiny texture in the page background colour, so the glass shows its tint and rim but
+  // reflects nothing. Never another page's picture.
+  static neutralSnapshot() {
+    const c = document.createElement('canvas')
+    c.width = c.height = 4
+    const ctx = c.getContext('2d')
+    let bg = getComputedStyle(document.body).backgroundColor
+    if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') bg = '#000'
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, 4, 4)
+    c._neutral = true
+    return c
+  }
+
+  // Snapshots are baked at half resolution, but the shader works in page pixels
+  // (textureCoord = pagePixel / u_textureSize). Report the page area the picture covers.
+  static textureSize(img) {
+    const w = img.naturalWidth || img.width
+    const h = img.naturalHeight || img.height
+    if (img._neutral) return { w: window.innerWidth, h: document.documentElement.scrollHeight }
+    const bake = Container.BAKE_WIDTH[img._bucket] || w
+    return { w: bake, h: h * bake / w }
+  }
+
   static getSnapshotPath() {
     const width = window.innerWidth
     const height = window.innerHeight
@@ -27,7 +65,9 @@ class Container {
     }
 
     const theme = isDark ? 'dark' : 'light'
-    return `img/glass-${size}-${theme}.jpg`
+    Container.snapshotBucket = size
+    const slug = Container.pageSlug()
+    return slug ? `/img/glass/${slug}/${size}-${theme}.jpg` : null
   }
 
   static refreshSnapshotForAllInstances() {
@@ -36,9 +76,10 @@ class Container {
     Container.isCapturing = true
     const path = Container.getSnapshotPath()
     const img = new Image()
+    img._bucket = Container.snapshotBucket
 
-    img.onload = () => {
-      Container.pageSnapshot = img
+    const apply = snap => {
+      Container.pageSnapshot = snap
       Container.isCapturing = false
 
       Container.instances.forEach(instance => {
@@ -46,22 +87,25 @@ class Container {
 
         const gl = instance.gl_refs.gl
         gl.bindTexture(gl.TEXTURE_2D, instance.gl_refs.texture)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, snap)
 
         if (instance.gl_refs.textureSizeLoc) {
-          gl.uniform2f(instance.gl_refs.textureSizeLoc, img.width, img.height)
+          const ts = Container.textureSize(snap)
+          gl.uniform2f(instance.gl_refs.textureSizeLoc, ts.w, ts.h)
         }
 
         if (instance.render) instance.render()
       })
     }
 
-    img.onerror = error => {
-      console.error('Snapshot image failed to load:', path, error)
-      Container.isCapturing = false
+    img.onload = () => apply(img)
+    img.onerror = () => {
+      console.warn('No glass snapshot for this page, using neutral glass:', path)
+      apply(Container.neutralSnapshot())
     }
 
-    img.src = path
+    if (path) img.src = path
+    else img.onerror()
   }
 
 
@@ -259,7 +303,7 @@ class Container {
     }
   }
 
-  // The desktop snapshot is baked at a 1440px viewport (scripts/bake-glass-snapshots.js), but the
+  // Desktop snapshots are baked at a 1440px viewport (scripts/bake-glass-snapshots.js), but the
   // shader maps a screen x straight onto it. In a wider window the centred 1170px column sits
   // (innerWidth - 1440) / 2 further right than in the bake. Without a correction the glass samples
   // the bake's black margin, or runs off its right edge (clamped), and renders as a flat grey
@@ -267,8 +311,8 @@ class Container {
   // Phone and tablet bakes match their viewport buckets, so they get no shift.
   static snapshotOffsetX() {
     const snap = Container.pageSnapshot
-    if (!snap || !/glass-desktop-/.test(snap.src)) return 0
-    const bakeWidth = snap.naturalWidth || snap.width
+    if (!snap || snap._neutral || snap._bucket !== 'desktop') return 0
+    const bakeWidth = Container.BAKE_WIDTH.desktop
     return window.innerWidth > bakeWidth ? (window.innerWidth - bakeWidth) / 2 : 0
   }
 
@@ -286,10 +330,10 @@ class Container {
     console.log('Loading page snapshot from:', path)
 
     const img = new Image()
+    img._bucket = Container.snapshotBucket
 
-    img.onload = () => {
-      console.log('Page snapshot image loaded')
-      Container.pageSnapshot = img
+    const ready = snap => {
+      Container.pageSnapshot = snap
       Container.isCapturing = false
 
       const waitingContainers = Container.waitingForSnapshot.slice()
@@ -302,13 +346,19 @@ class Container {
       })
     }
 
-    img.onerror = error => {
-      console.error('Snapshot image failed to load:', path, error)
-      Container.isCapturing = false
-      Container.waitingForSnapshot = []
+    img.onload = () => {
+      console.log('Page snapshot image loaded')
+      ready(img)
     }
 
-    img.src = path
+    // A missing snapshot must not leave the button undrawn: fall back to neutral glass.
+    img.onerror = () => {
+      console.warn('No glass snapshot for this page, using neutral glass:', path)
+      ready(Container.neutralSnapshot())
+    }
+
+    if (path) img.src = path
+    else img.onerror()
   }
 
   initWebGL() {
@@ -683,7 +733,8 @@ class Container {
 
     // Set uniforms
     gl.uniform2f(resolutionLoc, this.canvas.width, this.canvas.height)
-    gl.uniform2f(textureSizeLoc, image.width, image.height)
+    const ts = Container.textureSize(image)
+    gl.uniform2f(textureSizeLoc, ts.w, ts.h)
     gl.uniform1f(blurRadiusLoc, window.glassControls?.blurRadius || 5.0)
     gl.uniform1f(borderRadiusLoc, this.borderRadius)
     gl.uniform1f(warpLoc, this.warp ? 1.0 : 0.0)
