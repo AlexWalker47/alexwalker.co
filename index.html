@@ -110,7 +110,7 @@
     <script type="module" src="js/site.js"></script>
     <!-- Return-to-top button. Chromium engines whose backdrop-filter takes an SVG url() get the
          Liquid Glass button (js/glass-rtt-f3.js). Everything else (Safari, every iOS browser,
-         Firefox) keeps the WebGL glass button over the baked /img/glass-*.jpg snapshots, loaded with
+         Firefox) keeps the WebGL glass button over the per-page snapshots baked on deploy into /img/glass/<page>/, loaded with
          the exact same deferred tags as before. Neither path loads the other's code. The F3 file
          loads the WebGL classes itself only for the phone-only Watch Reels pill. -->
     <script>

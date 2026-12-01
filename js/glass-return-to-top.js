@@ -4,7 +4,8 @@
 // to the top when clicked.
 //
 // Depends on the global `Button` and `Container` classes (js/button.js,
-// js/container.js) and pre-baked snapshot images at /img/glass-*-{light,dark}.jpg.
+// js/container.js) and the per-page snapshots baked on every deploy into
+// /img/glass/<page>/<bucket>-<theme>.jpg (scripts/bake-glass-snapshots.js).
 
 (function () {
     'use strict';

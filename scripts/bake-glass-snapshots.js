@@ -133,6 +133,18 @@ async function capture(browser, page, vp, theme) {
                 : new Promise((res) => { img.addEventListener("load", res, { once: true }); img.addEventListener("error", res, { once: true }); }));
             await Promise.race([Promise.all(settle), new Promise((res) => setTimeout(res, 4000))]);
         });
+        // A dropped request leaves a broken image that would bake a hole into the picture:
+        // retry local images that failed (up to twice) before capturing.
+        await p.evaluate(async () => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const broken = Array.from(document.images).filter((img) => img.complete && !img.naturalWidth && img.currentSrc && new URL(img.currentSrc).origin === location.origin);
+                if (!broken.length) return;
+                await Promise.race([Promise.all(broken.map((img) => new Promise((res) => {
+                    img.addEventListener("load", res, { once: true }); img.addEventListener("error", res, { once: true });
+                    const src = img.getAttribute("src"); img.removeAttribute("src"); img.setAttribute("src", src);
+                }))), new Promise((res) => setTimeout(res, 3000))]);
+            }
+        });
         await p.waitForTimeout(300);
         const dir = path.join(OUT, page.slug);
         fs.mkdirSync(dir, { recursive: true });

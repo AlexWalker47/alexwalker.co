@@ -3,7 +3,7 @@
 // Loaded INSTEAD of container.js + button.js + glass-return-to-top.js when the inline
 // detector in the page <head> finds a Chromium engine whose backdrop-filter accepts an
 // SVG url() (see _includes/head.html and index.html). Every other browser (Safari, every
-// iOS browser, Firefox) keeps the WebGL button over the baked /img/glass-*.jpg snapshots,
+// iOS browser, Firefox) keeps the WebGL button over the per-page snapshots baked on deploy into /img/glass/<page>/,
 // untouched. Signed off by Alex on the glass demo, 2026-12-01: Shine 11, Body 0.
 //
 // Layers inside #return-to-top, bottom to top:
