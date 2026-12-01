@@ -259,11 +259,24 @@ class Container {
     }
   }
 
+  // The desktop snapshot is baked at a 1440px viewport (scripts/bake-glass-snapshots.js), but the
+  // shader maps a screen x straight onto it. In a wider window the centred 1170px column sits
+  // (innerWidth - 1440) / 2 further right than in the bake. Without a correction the glass samples
+  // the bake's black margin, or runs off its right edge (clamped), and renders as a flat grey
+  // disc. Shift by that amount so the glass samples the content that is really behind it.
+  // Phone and tablet bakes match their viewport buckets, so they get no shift.
+  static snapshotOffsetX() {
+    const snap = Container.pageSnapshot
+    if (!snap || !/glass-desktop-/.test(snap.src)) return 0
+    const bakeWidth = snap.naturalWidth || snap.width
+    return window.innerWidth > bakeWidth ? (window.innerWidth - bakeWidth) / 2 : 0
+  }
+
   getPosition() {
     // Get actual screen position using getBoundingClientRect
     const rect = this.canvas.getBoundingClientRect()
     return {
-      x: rect.left + rect.width / 2,
+      x: rect.left + rect.width / 2 - Container.snapshotOffsetX(),
       y: rect.top + rect.height / 2
     }
   }
