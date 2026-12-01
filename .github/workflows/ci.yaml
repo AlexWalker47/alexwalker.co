@@ -66,7 +66,7 @@ jobs:
             --no-enforce-https \
             --ignore-missing-alt \
             --ignore-files '/_site/admin/' \
-            --ignore-urls '/vimeo\.com/,/twitter\.com/,/instagram\.com/,/letterboxd\.com/,/fonts\.googleapis\.com/,/fonts\.gstatic\.com/,/nexus\.tail1c6f41\.ts\.net/,/imdb\.com/,/cinemaxxing\.co/,/texaslegacyinlights\.com/,/linktr\.ee/' \
+            --ignore-urls '/vimeo\.com/,/twitter\.com/,/instagram\.com/,/letterboxd\.com/,/fonts\.googleapis\.com/,/fonts\.gstatic\.com/,/nexus\.tail1c6f41\.ts\.net/,/imdb\.com/,/cinemaxxing\.co/,/texaslegacyinlights\.com/,/achristmasinnewhope\.com/,/linktr\.ee/' \
             --swap-urls 'https?\:\/\/alexwalker\.co:' \
             --cache '{ "timeframe": { "external": "30d" } }'
 
