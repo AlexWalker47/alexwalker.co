@@ -77,25 +77,43 @@ jobs:
       # FAIL-SAFE: continue-on-error + a step timeout, and the script itself exits 0 when a
       # capture fails. A bake problem can never block publishing: pages without a set fall
       # back to neutral glass (js/container.js Container.neutralSnapshot).
+      # Speed: the browser binary is cached per Playwright version, only the headless
+      # Chromium shell the bake uses is downloaded, and the runner's apt packages are
+      # installed ONLY if that browser cannot launch without them. ubuntu-24.04 already has
+      # every library it needs; `install --with-deps` was spending 0.5-3.5 min per deploy
+      # pulling CJK/fallback font packages from apt mirrors the site never uses.
+      - name: 🎞 Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/playwright'].version")" >> "$GITHUB_OUTPUT"
+
       - name: 🎞 cache Playwright browsers
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          key: ${{ runner.os }}-playwright-shell-${{ steps.pw.outputs.version }}
 
       - name: 🎞 bake back-to-top glass snapshots
         continue-on-error: true
         timeout-minutes: 10
         run: |
           set -u
+          t0=$(date +%s)
           npm ci --no-audit --no-fund --loglevel=error
-          npx playwright install --with-deps chromium
+          npx playwright install --only-shell chromium
+          if node -e "require('playwright').chromium.launch().then(b => b.close())" 2>/tmp/pw-probe.log; then
+            echo "Chromium launches with the runner's libraries; skipping apt install."
+          else
+            echo "Chromium could not launch ($(head -c 300 /tmp/pw-probe.log)); installing its system packages."
+            npx playwright install-deps chromium
+          fi
+          echo "Browser ready in $(( $(date +%s) - t0 ))s"
           python3 -m http.server 4173 --bind 127.0.0.1 --directory _site >/tmp/bake-server.log 2>&1 &
           server=$!
           trap 'kill $server' EXIT
           sleep 1
           node scripts/bake-glass-snapshots.js http://127.0.0.1:4173 --site _site --out _site/img/glass --concurrency 4
           du -sh _site/img/glass || true
+          echo "Pages baked: $(find _site/img/glass -mindepth 1 -name 'desktop-light.jpg' | wc -l)"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
