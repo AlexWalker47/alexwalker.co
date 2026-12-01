@@ -150,6 +150,11 @@ async function capture(browser, page, vp, theme) {
         fs.mkdirSync(dir, { recursive: true });
         const out = path.join(dir, `${vp.name}-${theme}.jpg`);
         // Full page: the shader adds scrollY to its sample point, so the picture must cover the whole document.
+        // Re-assert the hide rule now that the DOM exists: the style the init script
+        // injects before parsing does not survive, and the button would otherwise be
+        // caught mid-fade in some pictures.
+        await p.addStyleTag({ content: "#glass-wrapper,#reel-glass-button{display:none!important}" });
+        await p.waitForTimeout(50);
         const buf = await p.screenshot({ type: "jpeg", quality: 80, fullPage: true });
         if (!buf.length) throw new Error("empty screenshot (page taller than the JPEG limit?)");
         fs.writeFileSync(out, buf);
